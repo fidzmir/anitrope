@@ -166,9 +166,10 @@ class AIService:
         else:
             self.api_key = None
 
-        grok_url = (os.getenv("GROK_BASE_URL") or "https://api.rentalgenset.asia/v1").strip()
-        grok_key = (os.getenv("GROK_API_KEY") or "sk-user-bFcH93wTtUHSP7Eo25aXh5ccHXo2rel").strip()
+        grok_url = (os.getenv("GROK_BASE_URL") or "").strip()
+        grok_key = (os.getenv("GROK_API_KEY") or "").strip()
         grok_mod = (os.getenv("GROK_MODEL") or "grok-4.5").strip()
+
 
         if grok_url and grok_key:
             self.grok_base_url = grok_url.rstrip("/")
