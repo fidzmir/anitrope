@@ -184,6 +184,11 @@ class AIService:
         self._check_api_key()
         return bool(self.grok_base_url and self.grok_api_key)
 
+    def is_gemini_active(self) -> bool:
+        self._check_api_key()
+        return bool(self.api_key or self.grok_api_key)
+
+
     async def _fetch_key_quota(self, client: httpx.AsyncClient) -> Optional[Dict[str, Any]]:
         if not self.grok_base_url or not self.grok_api_key:
             return None

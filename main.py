@@ -284,11 +284,27 @@ async def search_tropes(req: SearchRequest):
     }
 
 # Serve Static Frontend Files
-app.mount("/static", StaticFiles(directory="static"), name="static")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.api_route("/", methods=["GET", "HEAD"])
 async def serve_index():
-    return FileResponse("static/index.html")
+    index_file = os.path.join(STATIC_DIR, "index.html")
+    return FileResponse(index_file)
+
+@app.get("/favicon.ico", include_in_schema=False)
+@app.get("/static/favicon.ico", include_in_schema=False)
+async def serve_favicon():
+    favicon_file = os.path.join(STATIC_DIR, "favicon.ico")
+    if os.path.exists(favicon_file):
+        return FileResponse(favicon_file, media_type="image/x-icon")
+    root_favicon = os.path.join(BASE_DIR, "favicon.ico")
+    if os.path.exists(root_favicon):
+        return FileResponse(root_favicon, media_type="image/x-icon")
+    raise HTTPException(status_code=404, detail="Favicon file not found")
+
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
 async def get_robots_txt():
