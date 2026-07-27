@@ -1,17 +1,51 @@
 import os
 import re
 import json
+import time
+import hashlib
 import logging
 import httpx
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 from deep_translator import GoogleTranslator
 
-load_dotenv()
+load_dotenv(override=True)
 
 logger = logging.getLogger(__name__)
 
+# Models that return 404 for many new AI Studio keys ("no longer available to new users").
+_RETIRED_GEMINI_MODELS = {
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+}
+_GEMINI_MODEL_FALLBACKS = ("gemini-flash-latest", "gemini-3.6-flash", "gemini-3.5-flash")
+
+# App-level recommend cache: identical queries skip the LLM entirely (best quota saver).
+_RECOMMEND_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+try:
+    _RECOMMEND_CACHE_TTL_SEC = float(os.getenv("AI_CACHE_TTL_SEC", "3600"))
+except ValueError:
+    _RECOMMEND_CACHE_TTL_SEC = 3600.0
+try:
+    _RECOMMEND_CACHE_MAX = int(os.getenv("AI_CACHE_MAX_ENTRIES", "200"))
+except ValueError:
+    _RECOMMEND_CACHE_MAX = 200
+
+# Static system prompt (no per-request fields) so Groq prompt-prefix caching can hit.
+_RECOMMEND_SYSTEM_PROMPT = (
+    "You are an expert anime and manga recommendation AI with deep knowledge of narrative tropes. "
+    "Recommend the 4 BEST matching titles from your knowledge. "
+    "Output ONLY a JSON array (no markdown). Each object must have:\n"
+    "- title: official English or romaji title (string)\n"
+    "- match_score: integer 70-99\n"
+    "- why_it_matches: ONE short sentence (max 25 words) in the user's language explaining the specific match.\n"
+    "Keep why_it_matches brief so the JSON is complete. No tags/genres fields. "
+    "The user message starts with [media=anime|manga] indicating which medium to recommend."
+)
 # Intelligent English & Contextual Stop Words
 ENGLISH_STOP_WORDS = {
     'anime', 'manga', 'about', 'whose', 'main', 'character', 'characters', 'wants', 'become', 'lead', 'hero', 'heroine',
@@ -151,95 +185,324 @@ class RerankResult(BaseModel):
 
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+DEFAULT_GROK_BASE_URL = "https://api.x.ai/v1"
+DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 
 class AIService:
-    """AI reasoning engine backed by the official Google Gemini API (free tier friendly).
+    """AI recommendation engine.
 
-    Chain of responsibility: Gemini -> local keyword/concept engine (handled by caller).
+    Priority: Groq (free) -> optional paid xAI Grok -> Gemini -> local keyword engine.
     """
 
     def __init__(self):
-        # Read configuration ONCE at startup (load_dotenv already ran at module import).
-        key = (os.getenv("GEMINI_API_KEY") or "").strip()
-        if key and not key.startswith("your_"):
-            self.api_key = key
+        groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
+        grok_key = (os.getenv("GROK_API_KEY") or os.getenv("XAI_API_KEY") or "").strip()
+
+        # Prefer Groq free tier when configured; xAI Grok is paid-credit and optional.
+        if groq_key and not groq_key.startswith("your_"):
+            self.openai_provider = "groq"
+            self.openai_api_key = groq_key
+            self.openai_base_url = (os.getenv("GROQ_BASE_URL") or DEFAULT_GROQ_BASE_URL).rstrip("/")
+            self.openai_model = (os.getenv("GROQ_MODEL") or "llama-3.1-8b-instant").strip()
+        elif grok_key and not grok_key.startswith("your_"):
+            self.openai_provider = "grok"
+            self.openai_api_key = grok_key
+            self.openai_base_url = (os.getenv("GROK_BASE_URL") or DEFAULT_GROK_BASE_URL).rstrip("/")
+            self.openai_model = (os.getenv("GROK_MODEL") or "grok-4.3").strip()
         else:
-            self.api_key = None
+            self.openai_provider = "none"
+            self.openai_api_key = None
+            self.openai_base_url = DEFAULT_GROQ_BASE_URL
+            self.openai_model = "llama-3.1-8b-instant"
 
-        self.gemini_model = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+        # Secondary: Gemini
+        gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+        self.gemini_api_key = gemini_key if gemini_key and not gemini_key.startswith("your_") else None
+        # Keep legacy attribute name used by a few call sites during transition
+        self.api_key = self.gemini_api_key
+
+        configured = (os.getenv("GEMINI_MODEL") or "gemini-flash-latest").strip()
+        if configured in _RETIRED_GEMINI_MODELS:
+            logger.warning(
+                f"GEMINI_MODEL={configured} is blocked for many new keys; "
+                f"using {_GEMINI_MODEL_FALLBACKS[0]} instead."
+            )
+            configured = _GEMINI_MODEL_FALLBACKS[0]
+        self.gemini_model = configured
+
         try:
-            self.timeout_sec = float(os.getenv("GEMINI_TIMEOUT_SEC", "30"))
+            self.timeout_sec = float(os.getenv("AI_TIMEOUT_SEC") or os.getenv("GEMINI_TIMEOUT_SEC") or "45")
         except ValueError:
-            self.timeout_sec = 30.0
+            self.timeout_sec = 45.0
 
-        # One shared client for the app's lifetime (closed via close() in the lifespan hook).
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(self.timeout_sec, connect=10.0),
             headers={"Content-Type": "application/json"}
         )
 
+        if self.openai_api_key:
+            self.active_model = self.openai_model
+            self.active_provider = self.openai_provider
+        elif self.gemini_api_key:
+            self.active_model = self.gemini_model
+            self.active_provider = "gemini"
+        else:
+            self.active_model = None
+            self.active_provider = "local"
+
+        logger.info(
+            "AIService ready | primary=%s model=%s | gemini=%s",
+            f"openai/{self.openai_provider}" if self.openai_api_key else "none",
+            self.openai_model if self.openai_api_key else "-",
+            "on" if self.gemini_api_key else "off",
+        )
+
     async def close(self):
         await self.client.aclose()
 
+    def is_ai_active(self) -> bool:
+        return bool(self.openai_api_key or self.gemini_api_key)
+
     def is_gemini_active(self) -> bool:
-        return bool(self.api_key)
+        """Backward-compatible: True when any cloud AI is configured."""
+        return self.is_ai_active()
 
     def active_engine_name(self) -> str:
-        if self.is_gemini_active():
+        if self.openai_api_key and self.active_provider in ("grok", "groq"):
+            label = "Grok" if self.active_provider == "grok" else "Groq"
+            return f"{label} ({self.active_model or self.openai_model})"
+        if self.gemini_api_key:
             return f"Google Gemini ({self.gemini_model})"
         return "Local Fast Concept Engine"
 
-    async def _call_gemini_api(self, prompt: str, system_prompt: str = "", max_tokens: int = 2048) -> Optional[str]:
-        if not self.api_key:
+    async def _call_openai_compatible_api(
+        self, prompt: str, system_prompt: str = "", max_tokens: int = 2048
+    ) -> Optional[str]:
+        """OpenAI-compatible chat completions (Grok proxy / Groq)."""
+        if not self.openai_api_key:
             return None
 
-        generation_config: Dict[str, Any] = {
+        url = f"{self.openai_base_url}/chat/completions"
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        body: Dict[str, Any] = {
+            "model": self.openai_model,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+        }
+
+        try:
+            r = await self.client.post(
+                url,
+                json=body,
+                headers={"Authorization": f"Bearer {self.openai_api_key}"},
+            )
+            if r.status_code == 200:
+                data = r.json()
+                usage = data.get("usage") or {}
+                details = usage.get("prompt_tokens_details") or {}
+                cached = details.get("cached_tokens") or usage.get("cached_tokens") or 0
+                prompt_tok = usage.get("prompt_tokens")
+                completion_tok = usage.get("completion_tokens")
+                if prompt_tok is not None:
+                    logger.info(
+                        f"{self.openai_provider} usage | prompt={prompt_tok} "
+                        f"cached={cached} completion={completion_tok}"
+                    )
+                choices = data.get("choices") or []
+                if choices:
+                    msg = choices[0].get("message") or {}
+                    text = (msg.get("content") or "").strip()
+                    if text:
+                        self.active_provider = self.openai_provider
+                        self.active_model = self.openai_model
+                        return text
+                logger.warning(f"{self.openai_provider} returned empty choices: {str(data)[:200]}")
+                return None
+            if r.status_code == 429:
+                logger.warning(f"{self.openai_provider} rate limit (429) — trying next engine.")
+                return None
+            logger.warning(f"{self.openai_provider} HTTP {r.status_code}: {r.text[:250]}")
+            return None
+        except httpx.TimeoutException as e:
+            logger.warning(f"{self.openai_provider} timeout ({type(e).__name__}): {e}")
+            return None
+        except Exception as e:
+            logger.warning(f"{self.openai_provider} exception ({type(e).__name__}): {e}")
+            return None
+
+    @staticmethod
+    def _recommend_cache_key(user_prompt: str, media_type: str) -> str:
+        normalized = re.sub(r"\s+", " ", (user_prompt or "").strip().lower())
+        raw = f"{media_type.strip().lower()}|{normalized}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _recommend_cache_get(cache_key: str) -> Optional[List[Dict[str, Any]]]:
+        entry = _RECOMMEND_CACHE.get(cache_key)
+        if not entry:
+            return None
+        expires_at, payload = entry
+        if time.monotonic() > expires_at:
+            _RECOMMEND_CACHE.pop(cache_key, None)
+            return None
+        return [dict(item) for item in payload]
+
+    @staticmethod
+    def _recommend_cache_put(cache_key: str, recs: List[Dict[str, Any]]) -> None:
+        if _RECOMMEND_CACHE_TTL_SEC <= 0:
+            return
+        # Evict oldest entries if over capacity
+        while len(_RECOMMEND_CACHE) >= _RECOMMEND_CACHE_MAX:
+            oldest_key = next(iter(_RECOMMEND_CACHE))
+            _RECOMMEND_CACHE.pop(oldest_key, None)
+        _RECOMMEND_CACHE[cache_key] = (
+            time.monotonic() + _RECOMMEND_CACHE_TTL_SEC,
+            [dict(item) for item in recs],
+        )
+    def _build_generation_config(self, model: str, max_tokens: int) -> Dict[str, Any]:
+        # Do NOT send thinkingConfig — gemini-flash-latest / gemini-3.6-flash return
+        # HTTP 400 INVALID_ARGUMENT when thinkingBudget is present (verified live).
+        return {
             "temperature": 0.2,
             "maxOutputTokens": max_tokens,
             "responseMimeType": "application/json"
         }
-        # Disable "thinking" on 2.5-series models for lower latency & token usage.
-        if "2.5" in self.gemini_model:
-            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
 
-        body: Dict[str, Any] = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": generation_config
-        }
-        if system_prompt:
-            body["system_instruction"] = {"parts": [{"text": system_prompt}]}
+    async def _call_gemini_api(self, prompt: str, system_prompt: str = "", max_tokens: int = 2048) -> Optional[str]:
+        if not self.gemini_api_key:
+            return None
 
-        url = f"{GEMINI_API_BASE}/models/{self.gemini_model}:generateContent"
-        try:
-            r = await self.client.post(url, json=body, headers={"x-goog-api-key": self.api_key})
-            if r.status_code == 200:
-                data = r.json()
-                candidates = data.get("candidates") or []
-                if candidates:
-                    parts = (candidates[0].get("content") or {}).get("parts") or []
-                    text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-                    if text:
-                        return text
-                logger.warning(f"Gemini returned empty candidates: {str(data)[:200]}")
-            elif r.status_code == 429:
-                logger.warning("Gemini rate limit (429) hit — falling back to local engine.")
-            else:
-                logger.warning(f"Gemini API HTTP {r.status_code}: {r.text[:200]}")
-        except httpx.TimeoutException as e:
-            logger.warning(f"Gemini API timeout ({type(e).__name__}): {e}")
-        except Exception as e:
-            logger.warning(f"Gemini API exception ({type(e).__name__}): {e}")
+        # Try configured model first, then known-good fallbacks on 404 (retired models).
+        candidates = [self.gemini_model]
+        for fb in _GEMINI_MODEL_FALLBACKS:
+            if fb not in candidates:
+                candidates.append(fb)
+
+        last_error = None
+        for model in candidates:
+            body: Dict[str, Any] = {
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": self._build_generation_config(model, max_tokens)
+            }
+            if system_prompt:
+                body["system_instruction"] = {"parts": [{"text": system_prompt}]}
+
+            url = f"{GEMINI_API_BASE}/models/{model}:generateContent"
+            try:
+                r = await self.client.post(
+                    url, json=body, headers={"x-goog-api-key": self.gemini_api_key}
+                )
+                if r.status_code == 200:
+                    data = r.json()
+                    parts_list = data.get("candidates") or []
+                    if parts_list:
+                        parts = (parts_list[0].get("content") or {}).get("parts") or []
+                        # Skip thought/thinking parts; only keep visible text
+                        text = "".join(
+                            p.get("text", "") for p in parts
+                            if isinstance(p, dict) and p.get("text") and not p.get("thought")
+                        ).strip()
+                        if not text:
+                            text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+                        if text:
+                            if model != self.gemini_model:
+                                logger.info(f"Gemini model fallback succeeded with {model}")
+                                self.gemini_model = model
+                            self.active_provider = "gemini"
+                            self.active_model = model
+                            return text
+                    finish = (parts_list[0].get("finishReason") if parts_list else None) or data.get("promptFeedback")
+                    logger.warning(f"Gemini returned empty candidates ({model}): finish={finish} | {str(data)[:300]}")
+                    return None
+                if r.status_code == 429:
+                    logger.warning("Gemini rate limit (429) hit — falling back to local engine.")
+                    return None
+                if r.status_code == 404:
+                    last_error = r.text[:200]
+                    logger.warning(f"Gemini model {model} returned 404; trying next fallback…")
+                    continue
+                logger.warning(f"Gemini API HTTP {r.status_code} ({model}): {r.text[:200]}")
+                return None
+            except httpx.TimeoutException as e:
+                logger.warning(f"Gemini API timeout ({type(e).__name__}): {e}")
+                return None
+            except Exception as e:
+                logger.warning(f"Gemini API exception ({type(e).__name__}): {e}")
+                return None
+
+        if last_error:
+            logger.warning(f"All Gemini model candidates failed with 404. Last: {last_error}")
         return None
+
+    async def _call_llm(self, prompt: str, system_prompt: str = "", max_tokens: int = 2048) -> Optional[str]:
+        """Primary Groq/Grok. Gemini only if explicitly enabled as fallback."""
+        if self.openai_api_key:
+            text = await self._call_openai_compatible_api(prompt, system_prompt, max_tokens)
+            if text:
+                return text
+            # Default: do NOT burn Gemini quota when Groq fails (429/empty).
+            # Set AI_GEMINI_FALLBACK=1 to re-enable Gemini as backup.
+            allow_gemini = (os.getenv("AI_GEMINI_FALLBACK") or "").strip().lower() in ("1", "true", "yes")
+            if not allow_gemini:
+                logger.info(
+                    "OpenAI-compatible primary failed; Gemini fallback disabled "
+                    "(set AI_GEMINI_FALLBACK=1 to enable)."
+                )
+                return None
+            logger.info("OpenAI-compatible primary failed; trying Gemini fallback…")
+            return await self._call_gemini_api(prompt, system_prompt, max_tokens)
+        return await self._call_gemini_api(prompt, system_prompt, max_tokens)
+    @staticmethod
+    def _salvage_json_array(text: str) -> Optional[List[Any]]:
+        """Recover complete objects from a truncated JSON array (common when maxOutputTokens cuts mid-reply)."""
+        start = text.find("[")
+        if start < 0:
+            return None
+        decoder = json.JSONDecoder()
+        objs: List[Any] = []
+        i = start + 1
+        n = len(text)
+        while i < n:
+            while i < n and text[i] in " \n\r\t,":
+                i += 1
+            if i >= n or text[i] == "]":
+                break
+            try:
+                obj, end = decoder.raw_decode(text, i)
+            except json.JSONDecodeError:
+                break
+            objs.append(obj)
+            i = end
+        return objs or None
 
     @staticmethod
     def _extract_json(text: str) -> Optional[Any]:
-        """Parse a JSON payload from a model reply, tolerating markdown code fences."""
-        clean = re.sub(r'```json\s*|\s*```', '', text or "").strip()
+        """Parse a JSON payload from a model reply, tolerating markdown fences and truncated arrays."""
+        clean = re.sub(r"```(?:json)?\s*|\s*```", "", text or "").strip()
+        if not clean:
+            return None
         try:
             return json.loads(clean)
         except Exception:
-            return None
+            pass
+        # Truncated array: close common incomplete endings, then salvage complete objects
+        if clean.lstrip().startswith("["):
+            for suffix in ("]", "}", "}]", '"}]', '"} ]'):
+                try:
+                    return json.loads(clean + suffix)
+                except Exception:
+                    continue
+            salvaged = AIService._salvage_json_array(clean)
+            if salvaged is not None:
+                logger.info(f"Salvaged {len(salvaged)} objects from truncated AI JSON array")
+                return salvaged
+        return None
 
     @staticmethod
     def _coerce_recommendation_list(data: Any) -> Optional[List[Dict[str, Any]]]:
@@ -252,7 +515,11 @@ class AIService:
                     data = data[key]
                     break
             else:
-                return None
+                # Single recommendation object with a title
+                if str(data.get("title") or "").strip():
+                    data = [data]
+                else:
+                    return None
         if not isinstance(data, list):
             return None
         valid = [
@@ -605,35 +872,45 @@ class AIService:
 
     async def recommend(self, user_prompt: str, media_type: str = "anime") -> Optional[List[Dict[str, Any]]]:
         """
-        Calls Gemini ONCE to directly recommend anime/manga titles with reasoning.
-        Returns a validated list of dicts: [{title, why_it_matches, match_score, trope_tags}, ...]
-        Returns None if Gemini is unavailable or replies with an unusable shape,
-        so the caller can fall back to the local engine.
+        Calls primary AI (Groq/Grok, then Gemini) once to recommend titles with reasoning.
+        Returns a validated list of dicts, or None so the caller can use the local engine.
+
+        Identical prompts within AI_CACHE_TTL_SEC are served from an in-memory cache
+        (zero tokens). System prompt is kept static so Groq can reuse prompt-prefix cache.
         """
-        if not self.is_gemini_active():
+        if not self.is_ai_active():
             return None
 
-        system_prompt = (
-            f"You are an expert anime and manga recommendation AI with deep knowledge of narrative tropes. "
-            f"The user is looking for {media_type} recommendations. "
-            "Recommend the 5 BEST matching titles from your knowledge. "
-            "Output ONLY a raw JSON array. Each object must have:\n"
-            "- title: official English or romaji title\n"
-            "- match_score: integer 70-99\n"
-            "- why_it_matches: a rich 1-2 sentence explanation in the user's language detailing specific plot mechanisms or character choices that fit the user request.\n"
-            "Do NOT include tags or genres (they are handled externally)."
-        )
+        media = "manga" if (media_type or "").lower() == "manga" else "anime"
+        cache_key = self._recommend_cache_key(user_prompt, media)
+        cached = self._recommend_cache_get(cache_key)
+        if cached is not None:
+            logger.info(
+                f"AI recommend cache HIT | media={media} | prompt='{user_prompt[:60]}' | n={len(cached)}"
+            )
+            return cached
 
-        reply = await self._call_gemini_api(user_prompt, system_prompt, max_tokens=1024)
+        # Keep system prompt identical across requests (Groq automatic prefix caching).
+        # Put media_type only in the user message so it does not break the shared prefix.
+        user_message = f"[media={media}]\n{user_prompt.strip()}"
+
+        reply = await self._call_llm(user_message, _RECOMMEND_SYSTEM_PROMPT, max_tokens=4096)
         if not reply:
             return None
 
-        rec_list = self._coerce_recommendation_list(self._extract_json(reply))
+        parsed = self._extract_json(reply)
+        rec_list = self._coerce_recommendation_list(parsed)
         if rec_list is None:
-            logger.warning(f"Gemini recommend returned unusable shape | Raw: {reply[:200]}")
+            logger.warning(
+                f"AI recommend returned unusable shape | provider={self.active_provider} "
+                f"| len={len(reply)} | Raw: {reply[:300]}"
+            )
             return None
 
-        logger.info(f"Gemini recommended {len(rec_list)} titles for query: '{user_prompt[:60]}'")
+        self._recommend_cache_put(cache_key, rec_list)
+        logger.info(
+            f"{self.active_provider} recommended {len(rec_list)} titles for query: '{user_prompt[:60]}'"
+        )
         return rec_list
 
     async def rerank_and_explain(

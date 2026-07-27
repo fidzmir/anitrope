@@ -91,6 +91,46 @@ query ($type: MediaType, $genre_in: [String], $tag_in: [String], $page: Int, $pe
 }
 """
 
+POPULAR_MEDIA_QUERY = """
+query ($type: MediaType, $page: Int, $perPage: Int) {
+  Page(page: $page, perPage: $perPage) {
+    media(type: $type, isAdult: false, sort: [POPULARITY_DESC]) {
+      id
+      idMal
+      isAdult
+      title {
+        romaji
+        english
+        native
+      }
+      coverImage {
+        extraLarge
+        large
+      }
+      description(asHtml: false)
+      averageScore
+      episodes
+      chapters
+      status
+      genres
+      tags {
+        name
+        rank
+        isMediaSpoiler
+      }
+      siteUrl
+      externalLinks {
+        id
+        site
+        url
+        type
+        icon
+      }
+    }
+  }
+}
+"""
+
 ANILIST_TAG_CORRECTIONS = {
     "demons": "Demons",
     "demon": "Demons",
@@ -271,81 +311,112 @@ class AniListService:
 
         # Process and format items
         candidates = []
-        ADULT_KEYWORDS = {"hentai", "erotica", "adult", "explicit", "nsfw", "18+", "borderline h"}
-
-        for item_id, item in raw_media_pool.items():
-            if item.get("isAdult"):
-                continue
-
-            genres_list = item.get("genres", [])
-            if any(g.lower() in ADULT_KEYWORDS for g in genres_list):
-                continue
-
-            tags_data = item.get("tags", [])
-            clean_tags = [
-                t.get("name") for t in tags_data
-                if t.get("name") and not t.get("isMediaSpoiler") and (t.get("rank") or 0) >= 35
-            ]
-
-            if any(t.lower() in ADULT_KEYWORDS for t in clean_tags):
-                continue
-
-            titles = item.get("title", {})
-            primary_title = titles.get("english") or titles.get("romaji") or titles.get("native")
-            cover = item.get("coverImage", {})
-            img_url = cover.get("extraLarge") or cover.get("large")
-
-            avg_score = item.get("averageScore")
-            score_10 = round(avg_score / 10.0, 2) if avg_score else None
-
-            desc_clean = item.get("description") or ""
-            desc_clean = re.sub(r'<br\s*/?>', '\n', desc_clean, flags=re.IGNORECASE)
-            desc_clean = re.sub(r'</?p>', '\n\n', desc_clean, flags=re.IGNORECASE)
-            desc_clean = re.sub(r'<[^>]+>', '', desc_clean)
-            desc_clean = re.sub(r'\n{3,}', '\n\n', desc_clean).strip()
-
-            raw_links = item.get("externalLinks") or []
-            streaming_links = []
-            FREE_KEYWORDS = {"youtube", "bilibili", "bstation", "iqiyi", "iq", "muse asia", "ani-one", "tubi", "pluto"}
-            for ext in raw_links:
-                site = ext.get("site") or ""
-                url = ext.get("url") or ""
-                link_type = ext.get("type") or ""
-                if link_type == "STREAMING" or any(p in site.lower() for p in ["crunchyroll", "netflix", "bilibili", "iqiyi", "hulu", "amazon", "youtube", "funimation", "vrv", "hidive"]):
-                    is_free = any(k in site.lower() for k in FREE_KEYWORDS)
-                    streaming_links.append({
-                        "site": site,
-                        "url": url,
-                        "is_free": is_free,
-                        "icon": ext.get("icon")
-                    })
-
-            candidates.append({
-                "anilist_id": item.get("id"),
-                "mal_id": item.get("idMal"),
-                "anilist_url": item.get("siteUrl") or f"https://anilist.co/{media_type.lower()}/{item.get('id')}",
-                "url": f"https://myanimelist.net/{media_type.lower()}/{item.get('idMal')}" if item.get("idMal") else f"https://anilist.co/{media_type.lower()}/{item.get('id')}",
-                "title": primary_title,
-                "title_english": titles.get("english") or primary_title,
-                "title_romaji": titles.get("romaji") or primary_title,
-                "image_url": img_url,
-                "type": media_type,
-                "episodes": item.get("episodes") if media_type == "ANIME" else item.get("chapters"),
-                "status": item.get("status"),
-                "anilist_score": score_10,
-                "score": score_10,
-                "synopsis": desc_clean,
-                "genres": item.get("genres", []),
-                "tags": clean_tags[:8],
-                "streaming_links": streaming_links,
-                "source": "AniList",
-                "media_category": media_type.lower()
-            })
+        for item in raw_media_pool.values():
+            formatted = self._format_media_item(item, media_type)
+            if formatted:
+                candidates.append(formatted)
 
         logger.info(f"AniList GraphQL returned {len(candidates)} total candidates.")
         _CACHE[cache_key] = candidates
         return candidates
 
+    def _format_media_item(self, item: Dict[str, Any], media_type: str) -> Optional[Dict[str, Any]]:
+        """Format a raw AniList media node into the app's candidate dict.
+
+        Returns None when the item is filtered out (adult content)."""
+        ADULT_KEYWORDS = {"hentai", "erotica", "adult", "explicit", "nsfw", "18+", "borderline h"}
+
+        if item.get("isAdult"):
+            return None
+
+        genres_list = item.get("genres", [])
+        if any(g.lower() in ADULT_KEYWORDS for g in genres_list):
+            return None
+
+        tags_data = item.get("tags", [])
+        clean_tags = [
+            t.get("name") for t in tags_data
+            if t.get("name") and not t.get("isMediaSpoiler") and (t.get("rank") or 0) >= 35
+        ]
+
+        if any(t.lower() in ADULT_KEYWORDS for t in clean_tags):
+            return None
+
+        titles = item.get("title", {})
+        primary_title = titles.get("english") or titles.get("romaji") or titles.get("native")
+        cover = item.get("coverImage", {})
+        img_url = cover.get("extraLarge") or cover.get("large")
+
+        avg_score = item.get("averageScore")
+        score_10 = round(avg_score / 10.0, 2) if avg_score else None
+
+        desc_clean = item.get("description") or ""
+        desc_clean = re.sub(r'<br\s*/?>', '\n', desc_clean, flags=re.IGNORECASE)
+        desc_clean = re.sub(r'</?p>', '\n\n', desc_clean, flags=re.IGNORECASE)
+        desc_clean = re.sub(r'<[^>]+>', '', desc_clean)
+        desc_clean = re.sub(r'\n{3,}', '\n\n', desc_clean).strip()
+
+        raw_links = item.get("externalLinks") or []
+        streaming_links = []
+        FREE_KEYWORDS = {"youtube", "bilibili", "bstation", "iqiyi", "iq", "muse asia", "ani-one", "tubi", "pluto"}
+        for ext in raw_links:
+            site = ext.get("site") or ""
+            url = ext.get("url") or ""
+            link_type = ext.get("type") or ""
+            if link_type == "STREAMING" or any(p in site.lower() for p in ["crunchyroll", "netflix", "bilibili", "iqiyi", "hulu", "amazon", "youtube", "funimation", "vrv", "hidive"]):
+                is_free = any(k in site.lower() for k in FREE_KEYWORDS)
+                streaming_links.append({
+                    "site": site,
+                    "url": url,
+                    "is_free": is_free,
+                    "icon": ext.get("icon")
+                })
+
+        return {
+            "anilist_id": item.get("id"),
+            "mal_id": item.get("idMal"),
+            "anilist_url": item.get("siteUrl") or f"https://anilist.co/{media_type.lower()}/{item.get('id')}",
+            "url": f"https://myanimelist.net/{media_type.lower()}/{item.get('idMal')}" if item.get("idMal") else f"https://anilist.co/{media_type.lower()}/{item.get('id')}",
+            "title": primary_title,
+            "title_english": titles.get("english") or primary_title,
+            "title_romaji": titles.get("romaji") or primary_title,
+            "image_url": img_url,
+            "type": media_type,
+            "episodes": item.get("episodes") if media_type == "ANIME" else item.get("chapters"),
+            "status": item.get("status"),
+            "anilist_score": score_10,
+            "score": score_10,
+            "synopsis": desc_clean,
+            "genres": item.get("genres", []),
+            "tags": clean_tags[:8],
+            "streaming_links": streaming_links,
+            "source": "AniList",
+            "media_category": media_type.lower()
+        }
+
     async def get_popular_items(self, type_str: str = "anime", limit: int = 10) -> List[Dict[str, Any]]:
-        """Fetch top popular items from AniList GraphQL API."""
-        return await self.fetch_candidates(keywords=[], type_str=type_str, limit=limit)
+        """Fetch top popular items from AniList GraphQL API (POPULARITY_DESC, no filters).
+
+        Previously this routed through fetch_candidates with empty keywords, which
+        always returned [] — it now has its own dedicated query."""
+        media_type = "MANGA" if type_str.lower() == "manga" else "ANIME"
+        cache_key = f"anilist:popular:{media_type}:{limit}"
+        if cache_key in _CACHE and _CACHE[cache_key]:
+            return _CACHE[cache_key]
+
+        items = await self._query_graphql(
+            POPULAR_MEDIA_QUERY,
+            {"type": media_type, "page": 1, "perPage": max(limit, 10)}
+        )
+
+        results = []
+        for item in items:
+            formatted = self._format_media_item(item, media_type)
+            if formatted:
+                results.append(formatted)
+            if len(results) >= limit:
+                break
+
+        if results:
+            _CACHE[cache_key] = results
+        return results

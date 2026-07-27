@@ -272,10 +272,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch("/api/health");
       const data = await res.json();
       if (aiStatusBadge) {
-        if (data.grok_active) {
-          aiStatusBadge.innerHTML = `<span class="status-dot" style="background:#38bdf8;box-shadow:0 0 8px #38bdf8;"></span> AI Engine: Grok 4.5 (xAI)`;
-        } else if (data.gemini_active) {
-          aiStatusBadge.innerHTML = `<span class="status-dot"></span> AI Engine: Gemini 2.0 Flash`;
+        if (data.gemini_active || data.ai_active) {
+          aiStatusBadge.innerHTML = `<span class="status-dot" style="background:#38bdf8;box-shadow:0 0 8px #38bdf8;"></span> AI Engine: ${escapeHtml(data.ai_engine || "AI")}`;
         } else {
           aiStatusBadge.innerHTML = `<span class="status-dot" style="background:#fbbf24;box-shadow:0 0 8px #fbbf24;"></span> Keyword Rerank Engine (No API Key)`;
         }
@@ -342,6 +340,94 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  let searchLoadingInterval = null;
+  let _frierenOverlay = null;
+
+  function showSearchLoadingModal() {
+    // Remove any existing overlay first
+    if (_frierenOverlay) {
+      _frierenOverlay.remove();
+      _frierenOverlay = null;
+    }
+    if (searchLoadingInterval) {
+      clearInterval(searchLoadingInterval);
+      searchLoadingInterval = null;
+    }
+
+    // Dark overlay — full screen
+    const overlay = document.createElement("div");
+    overlay.id = "_frieren_overlay";
+    overlay.setAttribute("style", [
+      "position:fixed", "top:0", "left:0",
+      "width:100vw", "height:100vh",
+      "background:rgba(8,12,24,0.88)",
+      "backdrop-filter:blur(10px)",
+      "-webkit-backdrop-filter:blur(10px)",
+      "z-index:2147483647",
+      "display:flex",
+      "flex-direction:column",
+      "align-items:center",
+      "justify-content:center",
+      "box-sizing:border-box"
+    ].join(";"));
+
+    // GIF — clean, no border, no crop, natural size
+    const gif = document.createElement("img");
+    gif.src = "/static/images/frieren-search.gif";
+    gif.alt = "Searching...";
+    gif.setAttribute("style", [
+      "max-width:420px",
+      "width:80vw",
+      "height:auto",
+      "display:block",
+      "border-radius:0",
+      "border:none",
+      "box-shadow:none"
+    ].join(";"));
+
+    // Progress bar — pinned to very bottom of screen
+    const barOuter = document.createElement("div");
+    barOuter.setAttribute("style", [
+      "position:fixed",
+      "bottom:0", "left:0",
+      "width:100vw",
+      "height:4px",
+      "background:rgba(255,255,255,0.08)"
+    ].join(";"));
+    const barFill = document.createElement("div");
+    barFill.setAttribute("style", [
+      "height:100%",
+      "width:0%",
+      "background:linear-gradient(90deg,#a855f7,#3b82f6,#ec4899)",
+      "transition:width 0.5s ease"
+    ].join(";"));
+    barOuter.appendChild(barFill);
+
+    overlay.appendChild(gif);
+    overlay.appendChild(barOuter);
+    document.body.appendChild(overlay);
+    _frierenOverlay = overlay;
+
+    // Animate progress bar
+    let progress = 5;
+    setTimeout(() => { barFill.style.width = "5%"; }, 50);
+    searchLoadingInterval = setInterval(() => {
+      progress = Math.min(progress + 8, 92);
+      barFill.style.width = progress + "%";
+    }, 1200);
+  }
+
+  function hideSearchLoadingModal() {
+    if (searchLoadingInterval) {
+      clearInterval(searchLoadingInterval);
+      searchLoadingInterval = null;
+    }
+    if (_frierenOverlay) {
+      _frierenOverlay.remove();
+      _frierenOverlay = null;
+    }
+  }
+
   // Main Search Handler
   async function handleSearch() {
     const prompt = searchInput.value.trim();
@@ -354,9 +440,12 @@ document.addEventListener("DOMContentLoaded", () => {
     state.isSearching = true;
     btnSearch.disabled = true;
     btnSearch.innerHTML = `<span>⏳</span> Menganalisis...`;
-    
+
+    showSearchLoadingModal();
     renderSkeletonLoading(5);
     resultsSectionTitle.textContent = `🎯 Hasil Pencarian Hyper-Specific Trope`;
+
+    const searchStartTime = Date.now();
 
     try {
       const res = await fetch("/api/search", {
@@ -368,7 +457,12 @@ document.addEventListener("DOMContentLoaded", () => {
         })
       });
 
-      if (!res.ok) throw new Error("Search request failed");
+      if (res.status === 504) {
+        showToast("⏰ Search timeout! AI is overloaded, please try again in a moment.");
+        renderEmptyState("Request timeout. AI sedang overload, coba lagi sebentar.");
+        return;
+      }
+      if (!res.ok) throw new Error(`Search request failed: HTTP ${res.status}`);
 
       const data = await res.json();
       renderSearchMeta(data.search_meta);
@@ -379,9 +473,15 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast("Gagal memproses pencarian. Pastikan server terhubung.");
       renderEmptyState("Terjadi kesalahan saat memproses query.");
     } finally {
-      state.isSearching = false;
-      btnSearch.disabled = false;
-      btnSearch.innerHTML = `<span>⚡</span> Cari Trope`;
+      const elapsed = Date.now() - searchStartTime;
+      const minDisplayTime = 1500;
+      const remaining = Math.max(0, minDisplayTime - elapsed);
+      setTimeout(() => {
+        hideSearchLoadingModal();
+        state.isSearching = false;
+        btnSearch.disabled = false;
+        btnSearch.innerHTML = `<span>⚡</span> Cari Trope`;
+      }, remaining);
     }
   }
 
@@ -415,16 +515,16 @@ document.addEventListener("DOMContentLoaded", () => {
       
       const episodeText = item.episodes ? `${item.episodes} ${item.media_category === 'anime' ? 'Eps' : 'Ch'}` : (item.status || "");
 
-      // Combined genre & AniList trope tags
-      const genreChips = (item.genres || []).slice(0, 2).map(t => `<span class="trope-chip">${t}</span>`).join("");
-      const tagChips = (item.tags || item.trope_tags || []).slice(0, 3).map(t => `<span class="anilist-tag-chip">🏷️ ${t}</span>`).join("");
+      // Combined genre & AniList trope tags (escaped: third-party API data)
+      const genreChips = (item.genres || []).slice(0, 2).map(t => `<span class="trope-chip">${escapeHtml(t)}</span>`).join("");
+      const tagChips = (item.tags || item.trope_tags || []).slice(0, 3).map(t => `<span class="anilist-tag-chip">🏷️ ${escapeHtml(t)}</span>`).join("");
 
       const malUrl = item.url || (item.mal_id ? `https://myanimelist.net/${item.media_category || 'anime'}/${item.mal_id}` : null);
       const anilistUrl = item.anilist_url || (item.anilist_id ? `https://anilist.co/${item.media_category || 'anime'}/${item.anilist_id}` : null);
 
       card.innerHTML = `
         <div class="card-image-wrap">
-          <img class="card-image" src="${imageSrc}" alt="${escapeHtml(item.title)}" onerror="this.onerror=null;this.src=DEFAULT_FALLBACK_IMAGE;" loading="lazy">
+          <img class="card-image" src="${escapeHtml(imageSrc)}" alt="${escapeHtml(item.title)}" onerror="this.onerror=null;this.src=DEFAULT_FALLBACK_IMAGE;" loading="lazy">
           <div class="card-image-overlay"></div>
           <div class="score-badge">${scoreDisplay}</div>
           <div class="match-score-pill">🔥 ${matchScore}% Trope Match</div>
@@ -474,14 +574,14 @@ document.addEventListener("DOMContentLoaded", () => {
       const fallbackImg = DEFAULT_FALLBACK_IMAGE;
       const scoreBadge = item.score ? `MAL ★ ${item.score}` : (item.anilist_score ? `AL ★ ${item.anilist_score}` : "N/A");
       const tropeChips = (item.genres || []).slice(0, 3)
-        .map(t => `<span class="trope-chip">${t}</span>`).join("");
+        .map(t => `<span class="trope-chip">${escapeHtml(t)}</span>`).join("");
 
       const malUrl = item.url;
       const anilistUrl = item.anilist_url;
 
       card.innerHTML = `
         <div class="card-image-wrap">
-          <img class="card-image" src="${item.image_url || fallbackImg}" alt="${escapeHtml(item.title)}" onerror="this.onerror=null;this.src=DEFAULT_FALLBACK_IMAGE;">
+          <img class="card-image" src="${escapeHtml(item.image_url || fallbackImg)}" alt="${escapeHtml(item.title)}" onerror="this.onerror=null;this.src=DEFAULT_FALLBACK_IMAGE;">
           <div class="card-image-overlay"></div>
           <div class="score-badge">${scoreBadge}</div>
         </div>

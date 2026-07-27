@@ -1,20 +1,24 @@
 import os
 import re
+import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import Optional, List, Literal
-from fastapi import FastAPI, HTTPException, Query
+from typing import Optional
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from dotenv import load_dotenv
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+
+# override=True so local .env wins over a stale shell GEMINI_MODEL=gemini-2.5-flash
+load_dotenv(override=True)
 
 from services.mal_service import MALService
 from services.ai_service import AIService
 from services.news_service import NewsService
-
-load_dotenv()
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("hyper_anime_finder")
@@ -23,11 +27,23 @@ mal_service = MALService()
 ai_service = AIService()
 news_service = NewsService()
 
+
+def _client_ip(request: Request) -> str:
+    """Rate-limit key that works behind Render/other reverse proxies."""
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+limiter = Limiter(key_func=_client_ip)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     yield
     await mal_service.close()
     await news_service.close()
+    await ai_service.close()
 
 app = FastAPI(
     title="Hyper-Specific Mood & Trope Finder for Anime & Manga",
@@ -35,6 +51,9 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Enable CORS for local development
 app.add_middleware(
@@ -46,7 +65,8 @@ app.add_middleware(
 )
 
 class SearchRequest(BaseModel):
-    prompt: str
+    # max_length protects the (quota-limited) AI API from abusive giant prompts.
+    prompt: str = Field(min_length=1, max_length=500)
     media_type: Optional[str] = "anime" # 'anime' or 'manga'
 
 # Preset Trope Pills for quick selection
@@ -96,16 +116,14 @@ PRESET_TROPES = [
 @app.get("/api/health")
 async def health_check():
     has_mal_client = bool(mal_service.mal_client_id)
-    grok_active = ai_service.is_grok_active()
-    gemini_active = ai_service.is_gemini_active()
-
-    engine_name = "Grok 4.5 (xAI) AI Engine" if grok_active else ("Gemini 2.0 Flash AI Engine" if gemini_active else "100% Local Fast Concept Engine")
+    ai_active = ai_service.is_ai_active()
 
     return {
         "status": "online",
-        "ai_engine": engine_name,
-        "grok_active": grok_active,
-        "gemini_active": grok_active or gemini_active,
+        "ai_engine": ai_service.active_engine_name(),
+        "ai_active": ai_active,
+        "gemini_active": ai_active,  # backward-compatible for frontend badge
+        "ai_provider": getattr(ai_service, "active_provider", None),
         "anilist_active": True,
         "mal_client_id_active": has_mal_client,
         "data_source": "Dual Database: AniList GraphQL + Official MyAnimeList API v2"
@@ -127,7 +145,8 @@ async def get_latest_news():
     return {"count": len(news), "items": news}
 
 @app.post("/api/search")
-async def search_tropes(req: SearchRequest):
+@limiter.limit("10/minute")
+async def search_tropes(request: Request, req: SearchRequest):
     prompt = req.prompt.strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="Prompt search tidak boleh kosong.")
@@ -137,32 +156,32 @@ async def search_tropes(req: SearchRequest):
 
     try:
         # ─────────────────────────────────────────────────────────────────────
-        # NEW WORKFLOW: Grok 4.5 recommends titles directly (ONE API CALL)
+        # PRIMARY WORKFLOW: cloud AI recommends titles directly (ONE API CALL)
         # ─────────────────────────────────────────────────────────────────────
-        grok_recs = await ai_service.grok_recommend(prompt, media_type=media_type)
+        ai_recs = await ai_service.recommend(prompt, media_type=media_type)
 
     except Exception as e:
-        logger.error(f"Grok recommend failed: {e}", exc_info=True)
-        grok_recs = None
+        logger.error(f"AI recommend failed: {e}", exc_info=True)
+        ai_recs = None
 
-    if grok_recs:
-        logger.info(f"Grok 4.5 recommended {len(grok_recs)} titles. Fetching metadata...")
+    if ai_recs:
+        engine_label = getattr(ai_service, "active_provider", None) or "ai"
+        logger.info(f"{engine_label} recommended {len(ai_recs)} titles. Fetching metadata...")
 
         # Step 2: Fetch MAL/AniList metadata for each recommended title
         final_results = []
         fetch_tasks = []
-        for rec in grok_recs:
+        for rec in ai_recs:
             title = rec.get("title") or ""
             if title:
                 fetch_tasks.append((rec, mal_service.search_by_title(title, type_str=media_type)))
 
         # Run all metadata fetches concurrently
-        import asyncio as _asyncio
-        results_raw = await _asyncio.gather(*[task for _, task in fetch_tasks], return_exceptions=True)
+        results_raw = await asyncio.gather(*[task for _, task in fetch_tasks], return_exceptions=True)
 
         for (rec, _), meta in zip(fetch_tasks, results_raw):
             if isinstance(meta, Exception) or not meta:
-                # Build minimal fallback card from Grok data only
+                # Build minimal fallback card from AI data only
                 final_results.append({
                     "title": rec.get("title", ""),
                     "title_english": rec.get("title", ""),
@@ -190,25 +209,23 @@ async def search_tropes(req: SearchRequest):
                 item["score_rank"] = float(rec.get("match_score") or 85)
                 final_results.append(item)
 
-        # Sort by Grok match_score descending
+        # Sort by AI match_score descending
         final_results.sort(key=lambda x: x.get("match_score", 0), reverse=True)
 
         return {
             "prompt": prompt,
             "search_meta": {
                 "keywords": [prompt],
-                "target_tropes": list({t for r in grok_recs for t in r.get("trope_tags", [])}),
+                "target_tropes": list({t for r in ai_recs for t in r.get("trope_tags", [])}),
                 "exclude_tropes": [],
                 "media_type": media_type,
-                "engine": "grok-4.5"
+                "engine": getattr(ai_service, "active_model", None) or ai_service.gemini_model
             },
             "results": final_results
         }
 
-    # ─────────────────────────────────────────────────────────────────────
-    # FALLBACK: Grok unavailable → use local keyword engine
-    # ─────────────────────────────────────────────────────────────────────
-    logger.info("Grok 4.5 unavailable, falling back to local keyword engine...")
+    # FALLBACK: cloud AI unavailable → use local keyword engine
+    logger.info("Cloud AI unavailable, falling back to local keyword engine...")
 
     parse_result = await ai_service.parse_query(prompt, default_media_type=media_type)
     logger.info(f"Parsed strategy -> Keywords: {parse_result.keywords}, Target Tropes: {parse_result.target_tropes}")
@@ -251,8 +268,10 @@ async def search_tropes(req: SearchRequest):
         ev = evaluations.get(title_key) or evaluations.get(clean_t) or (evaluations.get(mal_id) if mal_id else None) or (evaluations.get(anilist_id) if anilist_id else None)
 
         if not ev:
+            # Loose fallback matching: only accept substantial overlaps (>= 8 chars)
+            # so an explanation for one title can't get glued onto an unrelated one.
             for k, val in evaluations.items():
-                if isinstance(k, str) and len(k) >= 4 and (k in title_key or title_key in k):
+                if isinstance(k, str) and min(len(k), len(title_key)) >= 8 and (k in title_key or title_key in k):
                     ev = val
                     break
 

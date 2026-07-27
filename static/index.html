@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Hyper-Specific Mood & Trope Finder untuk Anime & Manga berbasis MyAnimeList API & Gemini 2.0 Flash AI. Cari judul berdasarkan situasi unik dan trope spesifik.">
   <title>AniTrope - Hyper-Specific Mood & Trope Finder</title>
-  <link rel="stylesheet" href="/static/css/styles.css?v=2.0">
+  <link rel="stylesheet" href="/static/css/styles.css?v=4.0">
   <link rel="shortcut icon" href="/favicon.ico">
   <link rel="icon" type="image/png" sizes="48x48" href="/static/images/anitrope-favicon-48x48.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/images/anitrope-favicon-192x192.png">
@@ -377,9 +377,28 @@
         <h3>3. Batasan Tanggung Jawab</h3>
         <p>Informasi yang disediakan di AniTrope bertujuan sebagai referensi rekomendasi hiburan. Kami tidak menjamin kelengkapan mutlak dari setiap deskripsi yang bersumber dari API pihak ketiga.</p>
       </div>
+  <!-- Frieren AI Search Loading Screen Popup -->
+  <div id="frieren-loading-screen" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(8, 12, 24, 0.88); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); z-index: 999999; align-items: center; justify-content: center; padding: 1.5rem;">
+    <div style="max-width: 440px; width: 90%; padding: 2.2rem 1.8rem; text-align: center; background: rgba(18, 24, 43, 0.96); border: 2px solid #a855f7; border-radius: 24px; box-shadow: 0 0 50px rgba(168, 85, 247, 0.4), 0 20px 40px rgba(0, 0, 0, 0.7); display: flex; flex-direction: column; align-items: center; justify-content: center;">
+      
+      <div style="position: relative; width: 140px; height: 140px; margin-bottom: 1.25rem; display: flex; align-items: center; justify-content: center;">
+        <div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 150px; height: 150px; background: radial-gradient(circle, rgba(168, 85, 247, 0.6) 0%, rgba(59, 130, 246, 0.3) 60%, transparent 100%); border-radius: 50%; filter: blur(12px);"></div>
+        <img id="frieren-gif-img" src="/static/images/frieren-search.gif" alt="Frieren Magic Searching..." style="width: 130px; height: 130px; object-fit: cover; border-radius: 50%; border: 3px solid #c084fc; box-shadow: 0 0 25px rgba(192, 132, 252, 0.8); position: relative; z-index: 2;">
+      </div>
+
+      <div style="width: 100%; display: flex; flex-direction: column; align-items: center;">
+        <span style="display: inline-block; background: linear-gradient(135deg, #9333ea, #4f46e5); color: #ffffff; font-family: 'Outfit', sans-serif; font-size: 0.72rem; font-weight: 900; letter-spacing: 0.1em; padding: 0.35rem 0.85rem; border-radius: 20px; border: 1.5px solid #c084fc; margin-bottom: 0.85rem; box-shadow: 0 0 14px rgba(147, 51, 234, 0.5); text-transform: uppercase;">✨ ANITROPE AI SEARCHING</span>
+        <h3 id="frieren-loading-status" style="font-family: 'Outfit', sans-serif; font-size: 1.15rem; font-weight: 800; color: #f8fafc; margin: 0 0 0.4rem 0; line-height: 1.35; min-height: 2.5rem; display: flex; align-items: center; justify-content: center; text-align: center;">📜 Membuka Kitab Sihir Anime...</h3>
+        <p id="frieren-loading-substatus" style="font-size: 0.82rem; color: #94a3b8; margin: 0 0 1.25rem 0; font-weight: 500; text-align: center;">Memindai 10,000+ arsip trope & kalkulasi kecocokan...</p>
+        
+        <div style="width: 100%; height: 6px; background: #1e293b; border-radius: 10px; overflow: hidden; position: relative; border: 1px solid #334155;">
+          <div style="height: 100%; width: 40%; background: linear-gradient(90deg, #a855f7, #3b82f6, #ec4899); border-radius: 10px; animation: loadingProgress 1.8s infinite ease-in-out;"></div>
+        </div>
+      </div>
+
     </div>
   </div>
 
-  <script src="/static/js/app.js?v=2.1"></script>
+  <script src="/static/js/app.js?v=7.1"></script>
 </body>
 </html>
