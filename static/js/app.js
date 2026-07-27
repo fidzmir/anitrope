@@ -341,80 +341,180 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   let searchLoadingInterval = null;
-  let _frierenOverlay = null;
+  let _flipbookOverlay = null;
+  let _flipbookPageIndex = 0;
+
+  const FLIPBOOK_PAGES = [
+    {
+      tag: "Shonen",
+      title: "Membuka arsip battle arc",
+      sub: "Scan panel fight scene & power-up beats…",
+      art: `
+        <svg viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="320" height="180" fill="#fff7ed"/>
+          <path d="M18 28h120v124H18z" fill="#ffc700" stroke="#000" stroke-width="3"/>
+          <path d="M42 58l28-18 18 26-22 14z" fill="#ff007a" stroke="#000" stroke-width="2.5"/>
+          <circle cx="96" cy="118" r="22" fill="#00a8ff" stroke="#000" stroke-width="2.5"/>
+          <path d="M150 36h152v40H150z" fill="#fff" stroke="#000" stroke-width="3"/>
+          <path d="M162 52h90" stroke="#000" stroke-width="4" stroke-linecap="round"/>
+          <path d="M162 64h64" stroke="#64748b" stroke-width="3" stroke-linecap="round"/>
+          <path d="M150 88h152v56H150z" fill="#fce7f3" stroke="#000" stroke-width="3"/>
+          <path d="M168 108c18-22 46-22 64 0" fill="none" stroke="#ff007a" stroke-width="4"/>
+          <path d="M184 128h88" stroke="#000" stroke-width="3"/>
+          <path d="M248 28l28 18-10 30-32-8z" fill="#8b5cf6" stroke="#000" stroke-width="2.5"/>
+        </svg>`
+    },
+    {
+      tag: "Romance",
+      title: "Nyocokin mood romance",
+      sub: "Cek confession rooftop & slow-burn vibes…",
+      art: `
+        <svg viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="320" height="180" fill="#fff1f2"/>
+          <path d="M40 120c0-28 22-48 48-48s48 20 48 48c0 36-48 52-48 52s-48-16-48-52z" fill="#ff007a" stroke="#000" stroke-width="3"/>
+          <circle cx="210" cy="78" r="34" fill="#ffc700" stroke="#000" stroke-width="3"/>
+          <path d="M188 78h44M210 56v44" stroke="#000" stroke-width="3"/>
+          <path d="M160 40h120v28H160z" fill="#fff" stroke="#000" stroke-width="3"/>
+          <path d="M172 54h80" stroke="#000" stroke-width="3" stroke-linecap="round"/>
+          <path d="M150 128h140v28H150z" fill="#00a8ff" stroke="#000" stroke-width="3"/>
+          <path d="M166 142h90" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+        </svg>`
+    },
+    {
+      tag: "Isekai",
+      title: "Teleport ke world lain",
+      sub: "Filter portal, skill tree, & party quest…",
+      art: `
+        <svg viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="320" height="180" fill="#eff6ff"/>
+          <ellipse cx="160" cy="96" rx="70" ry="54" fill="#8b5cf6" stroke="#000" stroke-width="3"/>
+          <ellipse cx="160" cy="96" rx="42" ry="32" fill="#00a8ff" stroke="#000" stroke-width="2.5"/>
+          <circle cx="160" cy="96" r="14" fill="#ffc700" stroke="#000" stroke-width="2.5"/>
+          <path d="M40 40h70v24H40z" fill="#fff" stroke="#000" stroke-width="3"/>
+          <path d="M52 52h40" stroke="#000" stroke-width="3"/>
+          <path d="M230 128h60v28h-60z" fill="#10b981" stroke="#000" stroke-width="3"/>
+          <path d="M242 142h30" stroke="#000" stroke-width="3"/>
+          <path d="M64 130l18-40 18 40z" fill="#ff007a" stroke="#000" stroke-width="2.5"/>
+        </svg>`
+    },
+    {
+      tag: "Seinen",
+      title: "Ranking spoiler-safe picks",
+      sub: "Susun score, tag overlap, & vibe match…",
+      art: `
+        <svg viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="320" height="180" fill="#f8fafc"/>
+          <path d="M36 40h70v120H36z" fill="#00a8ff" stroke="#000" stroke-width="3"/>
+          <path d="M120 64h70v96h-70z" fill="#ffc700" stroke="#000" stroke-width="3"/>
+          <path d="M204 28h70v132h-70z" fill="#ff007a" stroke="#000" stroke-width="3"/>
+          <path d="M48 70h46M48 90h36M48 110h42" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+          <path d="M134 96h42M134 116h30" stroke="#000" stroke-width="4" stroke-linecap="round"/>
+          <path d="M218 58h42M218 78h34M218 98h40" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="270" cy="148" r="10" fill="#ffc700" stroke="#000" stroke-width="2.5"/>
+        </svg>`
+    },
+    {
+      tag: "Slice of Life",
+      title: "Nemu judul yang pas",
+      sub: "Rapikan list final & synops singkat…",
+      art: `
+        <svg viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="320" height="180" fill="#ecfdf5"/>
+          <path d="M48 120c40-64 90-64 130 0" fill="none" stroke="#10b981" stroke-width="6"/>
+          <circle cx="112" cy="78" r="26" fill="#ffc700" stroke="#000" stroke-width="3"/>
+          <path d="M190 48h90v90H190z" fill="#fff" stroke="#000" stroke-width="3"/>
+          <path d="M206 72h58M206 92h46M206 112h52" stroke="#000" stroke-width="4" stroke-linecap="round"/>
+          <path d="M52 48h54v22H52z" fill="#ff007a" stroke="#000" stroke-width="3"/>
+          <path d="M64 59h28" stroke="#fff" stroke-width="3"/>
+        </svg>`
+    }
+  ];
+
+  function _buildFlipPage(page, index, total) {
+    const el = document.createElement("div");
+    el.className = "sketch-page";
+    el.innerHTML = `
+      <div class="sketch-page-meta">
+        <span class="sketch-page-tag">${page.tag}</span>
+        <span class="sketch-page-num">${String(index + 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}</span>
+      </div>
+      <div class="sketch-art">${page.art}</div>
+      <div class="sketch-caption">${page.title}<span>${page.sub}</span></div>
+    `;
+    return el;
+  }
 
   function showSearchLoadingModal() {
-    // Remove any existing overlay first
-    if (_frierenOverlay) {
-      _frierenOverlay.remove();
-      _frierenOverlay = null;
+    if (_flipbookOverlay) {
+      _flipbookOverlay.remove();
+      _flipbookOverlay = null;
     }
     if (searchLoadingInterval) {
       clearInterval(searchLoadingInterval);
       searchLoadingInterval = null;
     }
 
-    // Dark overlay — full screen
+    _flipbookPageIndex = 0;
     const overlay = document.createElement("div");
-    overlay.id = "_frieren_overlay";
-    overlay.setAttribute("style", [
-      "position:fixed", "top:0", "left:0",
-      "width:100vw", "height:100vh",
-      "background:rgba(8,12,24,0.88)",
-      "backdrop-filter:blur(10px)",
-      "-webkit-backdrop-filter:blur(10px)",
-      "z-index:2147483647",
-      "display:flex",
-      "flex-direction:column",
-      "align-items:center",
-      "justify-content:center",
-      "box-sizing:border-box"
-    ].join(";"));
+    overlay.id = "_flipbook_overlay";
+    overlay.className = "flipbook-overlay";
+    overlay.setAttribute("role", "status");
+    overlay.setAttribute("aria-live", "polite");
+    overlay.innerHTML = `
+      <div class="flipbook-stage">
+        <div class="flipbook-badge">AniTrope Sketchbook</div>
+        <div class="sketchbook" aria-hidden="true">
+          <div class="sketchbook-spine"></div>
+          <div class="sketchbook-base"></div>
+          <div class="sketchbook-pages"></div>
+        </div>
+        <div class="flipbook-status">
+          <h3></h3>
+          <p></p>
+        </div>
+        <div class="flipbook-ink"><div class="flipbook-ink-fill"></div></div>
+      </div>
+    `;
 
-    // GIF — clean, no border, no crop, natural size
-    const gif = document.createElement("img");
-    gif.src = "/static/images/frieren-search.gif";
-    gif.alt = "Searching...";
-    gif.setAttribute("style", [
-      "max-width:420px",
-      "width:80vw",
-      "height:auto",
-      "display:block",
-      "border-radius:0",
-      "border:none",
-      "box-shadow:none"
-    ].join(";"));
+    const pagesRoot = overlay.querySelector(".sketchbook-pages");
+    const statusTitle = overlay.querySelector(".flipbook-status h3");
+    const statusSub = overlay.querySelector(".flipbook-status p");
+    const inkFill = overlay.querySelector(".flipbook-ink-fill");
 
-    // Progress bar — pinned to very bottom of screen
-    const barOuter = document.createElement("div");
-    barOuter.setAttribute("style", [
-      "position:fixed",
-      "bottom:0", "left:0",
-      "width:100vw",
-      "height:4px",
-      "background:rgba(255,255,255,0.08)"
-    ].join(";"));
-    const barFill = document.createElement("div");
-    barFill.setAttribute("style", [
-      "height:100%",
-      "width:0%",
-      "background:linear-gradient(90deg,#a855f7,#3b82f6,#ec4899)",
-      "transition:width 0.5s ease"
-    ].join(";"));
-    barOuter.appendChild(barFill);
+    FLIPBOOK_PAGES.forEach((page, i) => {
+      pagesRoot.appendChild(_buildFlipPage(page, i, FLIPBOOK_PAGES.length));
+    });
 
-    overlay.appendChild(gif);
-    overlay.appendChild(barOuter);
+    const pageEls = Array.from(pagesRoot.children);
+
+    function showPage(i, withFlip) {
+      const prev = pageEls[_flipbookPageIndex];
+      const next = pageEls[i];
+      if (withFlip && prev && prev !== next) {
+        prev.classList.remove("is-active");
+        prev.classList.add("is-flipping");
+        setTimeout(() => prev.classList.remove("is-flipping"), 700);
+      } else {
+        pageEls.forEach((p) => p.classList.remove("is-active", "is-flipping"));
+      }
+      next.classList.add("is-active");
+      _flipbookPageIndex = i;
+      statusTitle.textContent = FLIPBOOK_PAGES[i].title;
+      statusSub.textContent = FLIPBOOK_PAGES[i].sub;
+    }
+
+    showPage(0, false);
     document.body.appendChild(overlay);
-    _frierenOverlay = overlay;
+    _flipbookOverlay = overlay;
 
-    // Animate progress bar
-    let progress = 5;
-    setTimeout(() => { barFill.style.width = "5%"; }, 50);
+    let progress = 6;
+    setTimeout(() => { inkFill.style.width = "6%"; }, 40);
     searchLoadingInterval = setInterval(() => {
-      progress = Math.min(progress + 8, 92);
-      barFill.style.width = progress + "%";
-    }, 1200);
+      const nextIndex = (_flipbookPageIndex + 1) % FLIPBOOK_PAGES.length;
+      showPage(nextIndex, true);
+      progress = Math.min(progress + 14, 92);
+      inkFill.style.width = progress + "%";
+    }, 1400);
   }
 
   function hideSearchLoadingModal() {
@@ -422,9 +522,12 @@ document.addEventListener("DOMContentLoaded", () => {
       clearInterval(searchLoadingInterval);
       searchLoadingInterval = null;
     }
-    if (_frierenOverlay) {
-      _frierenOverlay.remove();
-      _frierenOverlay = null;
+    if (_flipbookOverlay) {
+      const ink = _flipbookOverlay.querySelector(".flipbook-ink-fill");
+      if (ink) ink.style.width = "100%";
+      const dying = _flipbookOverlay;
+      _flipbookOverlay = null;
+      setTimeout(() => dying.remove(), 180);
     }
   }
 

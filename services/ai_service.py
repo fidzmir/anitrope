@@ -36,16 +36,71 @@ except ValueError:
     _RECOMMEND_CACHE_MAX = 200
 
 # Static system prompt (no per-request fields) so Groq prompt-prefix caching can hit.
+# Keep this text identical across requests — quality comes from the enriched user message.
 _RECOMMEND_SYSTEM_PROMPT = (
-    "You are an expert anime and manga recommendation AI with deep knowledge of narrative tropes. "
-    "Recommend the 4 BEST matching titles from your knowledge. "
-    "Output ONLY a JSON array (no markdown). Each object must have:\n"
-    "- title: official English or romaji title (string)\n"
-    "- match_score: integer 70-99\n"
-    "- why_it_matches: ONE short sentence (max 25 words) in the user's language explaining the specific match.\n"
-    "Keep why_it_matches brief so the JSON is complete. No tags/genres fields. "
-    "The user message starts with [media=anime|manga] indicating which medium to recommend."
+    "You are an expert anime/manga trope matcher. Recommend titles that match the user's "
+    "SPECIFIC situation or trope — not merely the same broad genre or popularity.\n"
+    "Rules:\n"
+    "1. Prioritize concrete plot/situation overlap over famous-but-wrong titles.\n"
+    "2. Never invent plot details. If unsure a title fits, skip it.\n"
+    "3. If HINT titles are listed and they fit, prioritize them, then add other strong matches.\n"
+    "4. Deduplicate the same series (romaji vs English = one entry). Prefer one official title form.\n"
+    "5. Recommend up to 4 titles of the requested medium only.\n"
+    "6. Output ONLY a JSON array (no markdown). Each object must have:\n"
+    "   - title: official English OR romaji (string, single form, no slash aliases)\n"
+    "   - match_score: integer 70-99\n"
+    "   - why_it_matches: ONE short sentence (max 25 words) in the SAME language as User request, "
+    "citing the concrete matching element.\n"
+    "7. The user message starts with [media=anime|manga]."
 )
+
+# Cache schema version — bump when recommend prompt/enrichment changes so stale bad hits expire.
+_RECOMMEND_CACHE_VERSION = "v2"
+
+# Expand legacy multi-title hint blobs into discrete searchable titles.
+_HINT_TITLE_EXPAND = {
+    "Kusuriya no Hitorigoto Apothecary Diaries": [
+        "Kusuriya no Hitorigoto",
+        "The Apothecary Diaries",
+    ],
+    "Sousou no Frieren Fumetsu no Anata e": [
+        "Sousou no Frieren",
+        "Fumetsu no Anata e",
+    ],
+    "Mieruko Natsume Yuujinchou Mob Psycho": [
+        "Mieruko-chan",
+        "Natsume Yuujinchou",
+        "Mob Psycho 100",
+    ],
+    "Tokyo Revengers Erased Steins Gate": [
+        "Tokyo Revengers",
+        "Erased",
+        "Steins;Gate",
+    ],
+    "Overlord Log Horizon Sword Art Online": [
+        "Overlord",
+        "Log Horizon",
+        "Sword Art Online",
+    ],
+    "Kenka Bancho Otome Ouran High School Host Club": [
+        "Kenka Banchou Otome",
+        "Ouran High School Host Club",
+    ],
+    "Hamefura Otome Game Villainess": [
+        "My Next Life as a Villainess",
+    ],
+    "Hataraku Maou-sama Devil Part Timer": [
+        "Hataraku Maou-sama!",
+    ],
+    "Banished from the Heros Party Shin no Nakama": [
+        "Banished From The Hero's Party",
+    ],
+    "Kishuku Gakkou no Juliet Boarding School Juliet": [
+        "Boarding School Juliet",
+    ],
+    "Code Geass Lelouch": ["Code Geass"],
+    "Mushoku Tensei Jobless Reincarnation": ["Mushoku Tensei"],
+}
 # Intelligent English & Contextual Stop Words
 ENGLISH_STOP_WORDS = {
     'anime', 'manga', 'about', 'whose', 'main', 'character', 'characters', 'wants', 'become', 'lead', 'hero', 'heroine',
@@ -160,6 +215,11 @@ class QueryParseResult(BaseModel):
     genres: List[str] = Field(default_factory=list, description="List of valid genres")
     anilist_tags: List[str] = Field(default_factory=list, description="List of precise AniList tag names")
     clean_keyword: Any = Field(default="", description="Short 1-2 word search string if necessary")
+    english_paraphrase: str = Field(default="", description="English translation/paraphrase of the user prompt")
+    hint_titles: List[str] = Field(
+        default_factory=list,
+        description="Soft title hints from local trope maps (not forced results)",
+    )
 
     @field_validator("clean_keyword", mode="before")
     def _clean_kw_validator(cls, v):
@@ -292,7 +352,7 @@ class AIService:
         body: Dict[str, Any] = {
             "model": self.openai_model,
             "messages": messages,
-            "temperature": 0.2,
+            "temperature": 0.1,
             "max_tokens": max_tokens,
         }
 
@@ -339,7 +399,7 @@ class AIService:
     @staticmethod
     def _recommend_cache_key(user_prompt: str, media_type: str) -> str:
         normalized = re.sub(r"\s+", " ", (user_prompt or "").strip().lower())
-        raw = f"{media_type.strip().lower()}|{normalized}"
+        raw = f"{_RECOMMEND_CACHE_VERSION}|{media_type.strip().lower()}|{normalized}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @staticmethod
@@ -687,6 +747,8 @@ class AIService:
         if re.search(r'\b(pura-pura pacaran|pacar sewaan|kontrak|fake relationship|fake dating|contract marriage)\b', combined_text):
             extracted_tags.extend(["Fake Relationship", "Arranged Marriage", "Romance", "Cohabitation"])
             extracted_genres.extend(["Romance", "Comedy"])
+            matched_kw_titles.append("Nisekoi")
+            matched_kw_titles.append("Kanojo Okarishimasu")
 
         if re.search(r'\b(gambling|judi|adu otak|mind games|psychological games|kakegurui)\b', combined_text):
             extracted_tags.extend(["Mind Games", "Gambling", "School", "Psychological"])
@@ -843,6 +905,15 @@ class AIService:
         else:
             clean_kw = ""
 
+        hint_titles: List[str] = []
+        for raw_hint in matched_kw_titles:
+            expanded = _HINT_TITLE_EXPAND.get(raw_hint)
+            if expanded:
+                hint_titles.extend(expanded)
+            else:
+                hint_titles.append(raw_hint)
+        hint_titles = list(dict.fromkeys([h for h in hint_titles if str(h).strip()]))
+
         logger.info(f"Global Dynamic Engine -> Tags: {final_tags}, Genres: {final_genres}, Clean Keyword: '{clean_kw}'")
 
         return QueryParseResult(
@@ -852,7 +923,9 @@ class AIService:
             exclude_tropes=[],
             genres=final_genres,
             anilist_tags=final_tags,
-            clean_keyword=clean_kw
+            clean_keyword=clean_kw,
+            english_paraphrase=str(translated or "").strip(),
+            hint_titles=hint_titles,
         )
 
     async def parse_query(self, user_prompt: str, default_media_type: str = "anime") -> QueryParseResult:
@@ -870,6 +943,82 @@ class AIService:
             functools.partial(self._smart_fallback_parse, user_prompt, default_media_type)
         )
 
+    @staticmethod
+    def _clean_ai_title(title: str) -> str:
+        """Normalize model titles so AniList/MAL search gets one clean name."""
+        t = str(title or "").strip()
+        if not t:
+            return ""
+        for sep in (" / ", " | ", " — ", " - "):
+            if sep in t:
+                # Keep the first form when the model dumps "Romaji / English"
+                left, right = t.split(sep, 1)
+                # Prefer the shorter romaji-looking side if both look like titles
+                t = left.strip() if len(left.strip()) >= 3 else right.strip()
+                break
+        t = re.sub(r"\s+", " ", t).strip(" .")
+        return t
+
+    @staticmethod
+    def _title_dedupe_key(title: str) -> str:
+        t = AIService._clean_ai_title(title).lower()
+        t = re.sub(r"[^a-z0-9\s]", "", t)
+        # Collapse common EN/JP alias pairs to one key
+        aliases = {
+            "the apothecary diaries": "kusuriya no hitorigoto",
+            "frieren beyond journeys end": "sousou no frieren",
+            "to your eternity": "fumetsu no anata e",
+            "rent a girlfriend": "kanojo okarishimasu",
+        }
+        compact = re.sub(r"\s+", " ", t).strip()
+        return aliases.get(compact, compact)
+
+    def _dedupe_recommendation_list(self, recs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        seen = set()
+        out: List[Dict[str, Any]] = []
+        for rec in recs:
+            cleaned = self._clean_ai_title(rec.get("title") or "")
+            if not cleaned:
+                continue
+            key = self._title_dedupe_key(cleaned)
+            if key in seen:
+                continue
+            seen.add(key)
+            item = dict(rec)
+            item["title"] = cleaned
+            out.append(item)
+            if len(out) >= 4:
+                break
+        return out
+
+    def _build_recommend_user_message(
+        self, user_prompt: str, media: str, parse: QueryParseResult
+    ) -> str:
+        """Enrich the user turn so small models stop defaulting to popular wrong hits."""
+        lines = [f"[media={media}]", f"User request: {user_prompt.strip()}"]
+        paraphrase = (parse.english_paraphrase or "").strip()
+        if paraphrase and paraphrase.lower() != user_prompt.strip().lower():
+            lines.append(f"English paraphrase: {paraphrase}")
+        tropes = [t for t in (parse.target_tropes or [])[:8] if t]
+        tags = [t for t in (parse.anilist_tags or [])[:8] if t]
+        if tropes or tags:
+            bits = []
+            if tropes:
+                bits.append(", ".join(tropes))
+            if tags:
+                bits.append("tags=" + ", ".join(tags))
+            lines.append("Detected tropes: " + " | ".join(bits))
+        hints = [h for h in (parse.hint_titles or [])[:6] if h]
+        if hints:
+            lines.append(
+                "HINT titles (use only if they truly fit; still add other strong matches): "
+                + ", ".join(hints)
+            )
+        lines.append(
+            "Return JSON array only. Prefer precise situation matches over popular titles."
+        )
+        return "\n".join(lines)
+
     async def recommend(self, user_prompt: str, media_type: str = "anime") -> Optional[List[Dict[str, Any]]]:
         """
         Calls primary AI (Groq/Grok, then Gemini) once to recommend titles with reasoning.
@@ -877,6 +1026,8 @@ class AIService:
 
         Identical prompts within AI_CACHE_TTL_SEC are served from an in-memory cache
         (zero tokens). System prompt is kept static so Groq can reuse prompt-prefix cache.
+        Local trope extraction enriches the user message (hints + English paraphrase) so
+        small free-tier models stop recommending popular-but-wrong titles.
         """
         if not self.is_ai_active():
             return None
@@ -890,9 +1041,9 @@ class AIService:
             )
             return cached
 
-        # Keep system prompt identical across requests (Groq automatic prefix caching).
-        # Put media_type only in the user message so it does not break the shared prefix.
-        user_message = f"[media={media}]\n{user_prompt.strip()}"
+        # Local extractor: translation + trope/hint titles (no LLM quota).
+        parse = await self.parse_query(user_prompt, default_media_type=media)
+        user_message = self._build_recommend_user_message(user_prompt, media, parse)
 
         reply = await self._call_llm(user_message, _RECOMMEND_SYSTEM_PROMPT, max_tokens=4096)
         if not reply:
@@ -907,11 +1058,76 @@ class AIService:
             )
             return None
 
+        rec_list = self._dedupe_recommendation_list(rec_list)
+        if not rec_list:
+            return None
+
+        rec_list = self._prefer_hint_titles(rec_list, parse.hint_titles or [], user_prompt)
+
         self._recommend_cache_put(cache_key, rec_list)
         logger.info(
             f"{self.active_provider} recommended {len(rec_list)} titles for query: '{user_prompt[:60]}'"
+            f" | hints={len(parse.hint_titles or [])}"
         )
         return rec_list
+
+    def _prefer_hint_titles(
+        self,
+        recs: List[Dict[str, Any]],
+        hints: List[str],
+        user_prompt: str,
+    ) -> List[Dict[str, Any]]:
+        """Boost / inject local trope hints so 8B filler titles don't crowd out exact matches."""
+        if not hints:
+            return recs[:4]
+
+        hint_order = {
+            self._title_dedupe_key(h): i for i, h in enumerate(hints) if h
+        }
+        hint_keys = set(hint_order)
+        present = {self._title_dedupe_key(r.get("title") or "") for r in recs}
+
+        is_id = self._is_indonesian_prompt(user_prompt)
+        injected: List[Dict[str, Any]] = []
+        for key, title in [(self._title_dedupe_key(h), h) for h in hints if h]:
+            if key in present:
+                continue
+            why = (
+                f"Cocok dengan situasi yang kamu cari — '{title}' sangat relevan dengan trope tersebut."
+                if is_id
+                else f"Strong match for your requested situation — '{title}' fits the core trope."
+            )
+            injected.append({
+                "title": title,
+                "match_score": 96,
+                "why_it_matches": why,
+            })
+            present.add(key)
+            if len(injected) >= 2:
+                break
+
+        merged = injected + list(recs)
+        hint_recs: List[Dict[str, Any]] = []
+        other_recs: List[Dict[str, Any]] = []
+        for rec in merged:
+            key = self._title_dedupe_key(rec.get("title") or "")
+            if key in hint_keys:
+                hint_recs.append(rec)
+            elif int(rec.get("match_score") or 0) >= 90:
+                # Keep only high-confidence non-hint extras; drop 8B filler.
+                other_recs.append(rec)
+
+        def hint_sort(rec: Dict[str, Any]):
+            key = self._title_dedupe_key(rec.get("title") or "")
+            return (
+                -hint_order.get(key, 99),
+                int(rec.get("match_score") or 0),
+            )
+
+        ordered = sorted(hint_recs, key=hint_sort, reverse=True) + sorted(
+            other_recs, key=lambda r: int(r.get("match_score") or 0), reverse=True
+        )
+        return self._dedupe_recommendation_list(ordered)
 
     async def rerank_and_explain(
         self,
