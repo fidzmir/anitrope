@@ -179,8 +179,15 @@ async def search_tropes(request: Request, req: SearchRequest):
         # Run all metadata fetches concurrently
         results_raw = await asyncio.gather(*[task for _, task in fetch_tasks], return_exceptions=True)
 
+        seen_ids = set()
+        seen_titles = set()
         for (rec, _), meta in zip(fetch_tasks, results_raw):
             if isinstance(meta, Exception) or not meta:
+                title_key = re.sub(r"[^a-z0-9]", "", (rec.get("title") or "").lower())
+                if title_key and title_key in seen_titles:
+                    continue
+                if title_key:
+                    seen_titles.add(title_key)
                 # Build minimal fallback card from AI data only
                 final_results.append({
                     "title": rec.get("title", ""),
@@ -203,6 +210,20 @@ async def search_tropes(request: Request, req: SearchRequest):
                 })
             else:
                 item = meta
+                id_key = item.get("mal_id") or item.get("anilist_id") or item.get("id")
+                title_key = re.sub(
+                    r"[^a-z0-9]",
+                    "",
+                    (item.get("title") or item.get("title_english") or rec.get("title") or "").lower(),
+                )
+                if id_key is not None and id_key in seen_ids:
+                    continue
+                if title_key and title_key in seen_titles:
+                    continue
+                if id_key is not None:
+                    seen_ids.add(id_key)
+                if title_key:
+                    seen_titles.add(title_key)
                 item["match_score"] = int(rec.get("match_score") or 85)
                 item["why_it_matches"] = rec.get("why_it_matches", "")
                 item["trope_tags"] = (rec.get("trope_tags") or item.get("tags") or item.get("genres") or [])[:4]
