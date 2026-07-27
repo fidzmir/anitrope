@@ -107,6 +107,61 @@ class MALService:
             await asyncio.sleep(0.30 - elapsed)
         _LAST_REQUEST_TIME = asyncio.get_event_loop().time()
 
+    @staticmethod
+    def _normalize_title(text: str) -> str:
+        return re.sub(r"[^a-z0-9\s]", "", (text or "").lower()).strip()
+
+    def _score_title_match(self, query: str, candidate_title: str) -> float:
+        """Score how well a candidate title matches the requested title (higher is better)."""
+        q = self._normalize_title(query)
+        t = self._normalize_title(candidate_title)
+        if not q or not t:
+            return 0.0
+        if q == t:
+            return 1000.0
+        score = 0.0
+        if q in t or t in q:
+            score += 50.0 + min(len(q), len(t))
+        q_tokens = set(q.split())
+        t_tokens = set(t.split())
+        if q_tokens and t_tokens:
+            overlap = len(q_tokens & t_tokens) / max(len(q_tokens), len(t_tokens))
+            score += overlap * 40.0
+        return score
+
+    def _pick_best_anilist_match(self, query: str, items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Pick the AniList media node whose titles best match the query (not blindly #1)."""
+        if not items:
+            return None
+        best_item = None
+        best_score = -1.0
+        for item in items:
+            titles = item.get("title") or {}
+            for key in ("english", "romaji", "native"):
+                s = self._score_title_match(query, titles.get(key) or "")
+                if s > best_score:
+                    best_score = s
+                    best_item = item
+        # Require at least some overlap; otherwise first result is still better than nothing
+        # only when the API returned a single hit or scores are all zero.
+        if best_score <= 0 and len(items) == 1:
+            return items[0]
+        return best_item if best_score > 0 else items[0]
+
+    def _pick_best_mal_node(self, query: str, nodes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not nodes:
+            return None
+        best_node = None
+        best_score = -1.0
+        for node in nodes:
+            s = self._score_title_match(query, node.get("title") or "")
+            if s > best_score:
+                best_score = s
+                best_node = node
+        if best_score <= 0 and len(nodes) == 1:
+            return nodes[0]
+        return best_node if best_score > 0 else nodes[0]
+
     async def search_by_title(self, title: str, type_str: str = "anime") -> Optional[Dict[str, Any]]:
         """
         Search for a single title by name in AniList GraphQL (primary) + MAL API (supplementary).
@@ -115,8 +170,6 @@ class MALService:
         media_type = "MANGA" if type_str.lower() == "manga" else "ANIME"
         mal_media_type = "manga" if type_str.lower() == "manga" else "anime"
 
-        result = {}
-
         # 1. Try AniList first (GraphQL search by title)
         try:
             anilist_items = await self.anilist._query_graphql(
@@ -124,32 +177,12 @@ class MALService:
                 {"search": title, "type": media_type, "page": 1, "perPage": 5}
             )
             if anilist_items:
-                item = anilist_items[0]
-                title_romaji = (item.get("title") or {}).get("romaji") or ""
-                title_english = (item.get("title") or {}).get("english") or title_romaji
-                cover = (item.get("coverImage") or {})
-                img_url = cover.get("extraLarge") or cover.get("large") or cover.get("medium") or ""
-                genres = item.get("genres") or []
-                tags = [t.get("name") for t in item.get("tags", []) if t.get("name") and not t.get("isAdult", False)][:8]
-                result = {
-                    "anilist_id": item.get("id"),
-                    "mal_id": item.get("idMal"),
-                    "title": title_romaji or title_english,
-                    "title_english": title_english,
-                    "image_url": img_url,
-                    "type": media_type,
-                    "episodes": item.get("episodes") if mal_media_type == "anime" else item.get("chapters"),
-                    "status": item.get("status"),
-                    "score": (item.get("averageScore") or 0) / 10.0 if item.get("averageScore") else None,
-                    "anilist_score": (item.get("averageScore") or 0) / 10.0 if item.get("averageScore") else None,
-                    "synopsis": item.get("description") or "",
-                    "genres": genres,
-                    "tags": tags,
-                    "url": f"https://myanimelist.net/{mal_media_type}/{item.get('idMal')}" if item.get("idMal") else None,
-                    "anilist_url": item.get("siteUrl") or f"https://anilist.co/{mal_media_type}/{item.get('id')}",
-                    "media_category": mal_media_type
-                }
-                return result
+                item = self._pick_best_anilist_match(title, anilist_items)
+                if item:
+                    # Reuse shared formatter: strips HTML synopsis + extracts streaming_links
+                    formatted = self.anilist._format_media_item(item, media_type)
+                    if formatted:
+                        return formatted
         except Exception as e:
             logger.warning(f"AniList title search failed for '{title}': {e}")
 
@@ -160,13 +193,14 @@ class MALService:
                 fields = "id,title,main_picture,synopsis,mean,rank,genres,num_episodes,num_chapters,status"
                 res = await self.client.get(
                     f"{OFFICIAL_MAL_BASE_URL}/{mal_media_type}",
-                    params={"q": title, "limit": 3, "fields": fields},
+                    params={"q": title, "limit": 5, "fields": fields},
                     headers={"X-MAL-CLIENT-ID": self.mal_client_id}
                 )
                 if res.status_code == 200:
                     data = res.json().get("data", [])
-                    if data:
-                        node = data[0].get("node", {})
+                    nodes = [entry.get("node", {}) for entry in data if entry.get("node")]
+                    node = self._pick_best_mal_node(title, nodes)
+                    if node:
                         img = node.get("main_picture") or {}
                         return {
                             "mal_id": node.get("id"),
@@ -182,6 +216,7 @@ class MALService:
                             "synopsis": node.get("synopsis") or "",
                             "genres": [g.get("name") for g in node.get("genres", []) if g.get("name")],
                             "tags": [],
+                            "streaming_links": [],
                             "url": f"https://myanimelist.net/{mal_media_type}/{node.get('id')}" if node.get("id") else None,
                             "anilist_url": None,
                             "media_category": mal_media_type
@@ -284,6 +319,8 @@ class MALService:
                         "score": node.get("mean"),
                         "anilist_score": None,
                         "synopsis": node.get("synopsis", "No synopsis available."),
+                        "genres": genres_list,
+                        "tags": [],
                         "media_category": media_type
                     }
         except Exception as e:
@@ -417,8 +454,14 @@ class MALService:
                 else:
                     score -= 100
 
-            # Rule 8: Hiding Power / Secret Identity Requested
-            is_hiding_query = any(k in ["person in hiding", "secret identity", "hides", "hidden", "secret", "disguise", "menyembunyikan", "sembunyi", "rahasia"] for k in clean_kws) or any(t in ["Person in Hiding", "Secret Identity"] for t in item.get("tags", []))
+            # Rule 8: Hiding Power / Secret Identity — query keywords only (not item tags)
+            is_hiding_query = any(
+                k in [
+                    "person in hiding", "secret identity", "hides", "hidden", "secret",
+                    "disguise", "menyembunyikan", "sembunyi", "rahasia", "hiding power",
+                ]
+                for k in clean_kws
+            )
             if is_hiding_query:
                 has_hiding_label = any(l in ["person in hiding", "secret identity", "chunibyou", "disguise"] for l in all_labels) or any(w in full_text for w in ["hides his", "hides her", "secret identity", "hides strength", "hides power", "disguise", "conceal", "secretly", "pretends", "eminence in shadow", "mob psycho", "hidden power", "conceals his", "conceals her", "true power"])
                 if has_hiding_label:
