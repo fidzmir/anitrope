@@ -346,11 +346,31 @@ async def serve_favicon():
     raise HTTPException(status_code=404, detail="Favicon file not found")
 
 
-@app.get("/robots.txt", response_class=PlainTextResponse)
+@app.api_route("/robots.txt", methods=["GET", "HEAD"], response_class=PlainTextResponse)
 async def get_robots_txt():
-    return "User-agent: *\nAllow: /\nSitemap: https://anitrope.web.id/sitemap.xml\n"
+    # HEAD must succeed — Googlebot/Search Console often probe with HEAD first.
+    # If HEAD 405s, Google may keep a stale cached robots.txt (previously Disallow: /).
+    body = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "\n"
+        "User-agent: Googlebot\n"
+        "Allow: /\n"
+        "\n"
+        "User-agent: Googlebot-Image\n"
+        "Allow: /\n"
+        "\n"
+        "Sitemap: https://anitrope.web.id/sitemap.xml\n"
+    )
+    return PlainTextResponse(
+        content=body,
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache, max-age=0, must-revalidate",
+        },
+    )
 
-@app.get("/sitemap.xml")
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"])
 async def get_sitemap_xml():
     xml_content = """<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -360,7 +380,13 @@ async def get_sitemap_xml():
     <priority>1.0</priority>
   </url>
 </urlset>"""
-    return Response(content=xml_content, media_type="application/xml")
+    return Response(
+        content=xml_content,
+        media_type="application/xml",
+        headers={
+            "Cache-Control": "no-cache, max-age=0, must-revalidate",
+        },
+    )
 
 if __name__ == "__main__":
     import uvicorn
