@@ -3,8 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Hyper-Specific Mood & Trope Finder untuk Anime & Manga berbasis MyAnimeList API & Gemini 2.0 Flash AI. Cari judul berdasarkan situasi unik dan trope spesifik.">
-  <title>AniTrope - Hyper-Specific Mood & Trope Finder</title>
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+  <meta name="description" content="Cari rekomendasi anime & manga dari situasi, mood, atau trope spesifik. Ketik bahasa natural (ID/EN) — AniTrope carikan judul yang cocok, bukan cuma genre umum.">
+  <meta name="author" content="AniTrope">
+  <meta name="theme-color" content="#fcf8f2">
+  <title>AniTrope — Cari Rekomendasi Anime & Manga dari Situasi / Trope</title>
   <link rel="stylesheet" href="/static/css/styles.css?v=4.1">
   <link rel="shortcut icon" href="/favicon.ico">
   <link rel="icon" type="image/png" sizes="48x48" href="/static/images/anitrope-favicon-48x48.png">
@@ -12,33 +15,54 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/static/images/anitrope-favicon-512x512.png">
   <link rel="apple-touch-icon" href="/static/images/anitrope-favicon-192x192.png">
   <link rel="canonical" href="https://anitrope.web.id/">
-  <meta property="og:title" content="AniTrope - Pencari Anime & Manga Berdasarkan Situasi & Trope Spesifik">
-  <meta property="og:description" content="Temukan rekomendasi anime dan manga spesifik berdasarkan situasi unik, alur cerita, dan trope favorit dengan AI & AniList GraphQL.">
+  <meta property="og:locale" content="id_ID">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:title" content="AniTrope — Cari Rekomendasi Anime & Manga dari Situasi / Trope">
+  <meta property="og:description" content="Temukan anime & manga yang cocok dari deskripsi situasi, mood, atau trope spesifik. Ketik dalam bahasa natural — AniTrope carikan judulnya.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://anitrope.web.id/">
   <meta property="og:site_name" content="AniTrope">
-  <meta property="og:image" content="https://cdn.myanimelist.net/images/anime/1171/109222.jpg">
-  <meta property="og:image:secure_url" content="https://cdn.myanimelist.net/images/anime/1171/109222.jpg">
-  <meta property="og:image:type" content="image/jpeg">
-  <meta property="og:image:width" content="600">
-  <meta property="og:image:height" content="850">
-  <meta property="og:image:alt" content="Poster Jujutsu Kaisen - AniTrope Anime Finder">
+  <meta property="og:image" content="https://anitrope.web.id/static/images/anitrope-favicon-512x512.png">
+  <meta property="og:image:secure_url" content="https://anitrope.web.id/static/images/anitrope-favicon-512x512.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="512">
+  <meta property="og:image:height" content="512">
+  <meta property="og:image:alt" content="Logo AniTrope — pencari anime & manga berdasarkan situasi dan trope">
 
   <!-- Twitter & Threads Card Metadata -->
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="AniTrope - Pencari Anime & Manga Berdasarkan Situasi & Trope Spesifik">
-  <meta name="twitter:description" content="Temukan rekomendasi anime dan manga spesifik berdasarkan situasi unik, alur cerita, dan trope favorit dengan AI & AniList GraphQL.">
-  <meta name="twitter:image" content="https://cdn.myanimelist.net/images/anime/1171/109222.jpg">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="AniTrope — Cari Rekomendasi Anime & Manga dari Situasi / Trope">
+  <meta name="twitter:description" content="Temukan anime & manga yang cocok dari deskripsi situasi, mood, atau trope spesifik. Ketik dalam bahasa natural — AniTrope carikan judulnya.">
+  <meta name="twitter:image" content="https://anitrope.web.id/static/images/anitrope-favicon-512x512.png">
+  <meta name="twitter:image:alt" content="Logo AniTrope — pencari anime & manga berdasarkan situasi dan trope">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "WebApplication",
     "name": "AniTrope",
+    "alternateName": [
+      "AniTrope Anime Trope Finder",
+      "Pencari Anime Berdasarkan Situasi",
+      "Pencari Anime Berdasarkan Trope"
+    ],
     "url": "https://anitrope.web.id/",
     "logo": "https://anitrope.web.id/static/images/anitrope-favicon-512x512.png",
-    "description": "Pencari anime/manga berbasis situasi dan trope spesifik dengan AI & MyAnimeList/AniList API",
+    "image": "https://anitrope.web.id/static/images/anitrope-favicon-512x512.png",
+    "description": "Pencari rekomendasi anime dan manga berdasarkan situasi, mood, dan trope spesifik dengan bahasa natural (Indonesia & Inggris).",
     "applicationCategory": "EntertainmentApplication",
-    "operatingSystem": "All"
+    "operatingSystem": "Any",
+    "inLanguage": ["id", "en"],
+    "isAccessibleForFree": true,
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "IDR"
+    },
+    "publisher": {
+      "@type": "Organization",
+      "name": "AniTrope",
+      "url": "https://anitrope.web.id/"
+    }
   }
   </script>
   <!-- Google tag (gtag.js) -->
@@ -94,11 +118,11 @@
     <header>
       <div class="logo-container">
         <div class="logo-icon">
-          <img src="/static/images/anitrope-logo.png" alt="AniTrope Logo">
+          <img src="/static/images/anitrope-logo.png" alt="AniTrope — pencari rekomendasi anime dan manga dari situasi & trope">
         </div>
         <div class="logo-text">
           <h1>AniTrope</h1>
-          <p>Hyper-Specific Mood & Trope Finder</p>
+          <p>Pencari Anime dari Situasi & Trope</p>
         </div>
       </div>
 
